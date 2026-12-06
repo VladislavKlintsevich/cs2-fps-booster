@@ -3,10 +3,7 @@
 #include <unistd.h>
 #include <sys/wait.h>
 
-// Uzycie:
-//   ./minishell program1 program2                   np. ./minishell ls cat
-//   ./minishell program1 arg1 program2 arg2         np. ./minishell ls -l sort -r
-// Odpowiednik w prawdziwym shellu: program1 [arg1] | program2 [arg2]
+
 
 int main(int argc, char *argv[]) {
     if (argc != 3 && argc != 5) {
@@ -17,7 +14,7 @@ int main(int argc, char *argv[]) {
 
     // Ustalamy, co uruchomic w kazdym procesie
     char *prog1 = argv[1];
-    char *arg1 = NULL;                  // NULL = program bez argumentu
+    char *arg1 = NULL;                  
     char *prog2;
     char *arg2 = NULL;
 
@@ -29,39 +26,39 @@ int main(int argc, char *argv[]) {
         arg2 = argv[4];
     }
 
-    // Tworzymy strumien
+    
     int fd[2];
     if (pipe(fd) == -1) {
         perror("pipe");
         exit(1);
     }
 
-    // ===== Podproces 1: jego wyjscie -> do pipe =====
+    
     pid_t pid1 = fork();
     if (pid1 == -1) {
         perror("fork");
         exit(1);
     }
     if (pid1 == 0) {
-        close(fd[0]);                       // nie czytamy z pipe
-        dup2(fd[1], STDOUT_FILENO);         // stdout -> koniec zapisu pipe
+        close(fd[0]);                       
+        dup2(fd[1], STDOUT_FILENO);        
         close(fd[1]);
 
-        // Jesli arg1 == NULL, lista argumentow konczy sie od razu
+        
         execlp(prog1, prog1, arg1, NULL);
-        perror(prog1);                      // tu dojdziemy tylko przy bledzie
+        perror(prog1);                      
         exit(1);
     }
 
-    // ===== Podproces 2: jego wejscie <- z pipe =====
+   
     pid_t pid2 = fork();
     if (pid2 == -1) {
         perror("fork");
         exit(1);
     }
     if (pid2 == 0) {
-        close(fd[1]);                       // nie piszemy do pipe
-        dup2(fd[0], STDIN_FILENO);          // stdin <- koniec odczytu pipe
+        close(fd[1]);                       
+        dup2(fd[0], STDIN_FILENO);          
         close(fd[0]);
 
         execlp(prog2, prog2, arg2, NULL);
@@ -69,7 +66,7 @@ int main(int argc, char *argv[]) {
         exit(1);
     }
 
-    // ===== Rodzic: zamyka pipe i czeka na oba podprocesy =====
+
     close(fd[0]);
     close(fd[1]);
 
