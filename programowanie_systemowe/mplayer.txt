@@ -1,0 +1,103 @@
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <unistd.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+
+#define SCIEZKA "/tmp/StrumienFifo"
+
+int main(int argc, char *argv[]) {
+    if (argc != 2) {
+        fprintf(stderr, "Uzycie: %s plik.mp3\n", argv[0]);
+        exit(1);
+    }
+
+    signal(SIGPIPE, SIG_IGN);               // zeby program nie padl, gdy mplayer sie zamknie
+
+    // 1. Tworzymy FIFO (jesli juz istnieje - to nie blad)
+    if (mkfifo(SCIEZKA, 0600) == -1 && errno != EEXIST) {
+        perror("mkfifo");
+        exit(1);
+    }
+
+  
+    pid_t pid = fork();
+    if (pid == -1) {
+        perror("fork");
+        exit(1);
+    }
+
+    if (pid == 0) {
+       
+        int dn = open("/dev/null", O_RDONLY);
+        if (dn != -1) {
+            dup2(dn, STDIN_FILENO);
+            close(dn);
+        }
+
+       
+        execlp("mplayer", "mplayer", "-input", "file=" SCIEZKA, argv[1], NULL);
+        perror("execlp mplayer");           // tu dojdziemy tylko przy bledzie
+        exit(1);
+    }
+
+   
+    int fd = open(SCIEZKA, O_WRONLY);       // czeka, az mplayer otworzy FIFO
+    if (fd == -1) {
+        perror("open");
+        exit(1);
+    }
+
+    printf("Sterowanie:\n");
+    printf("  d + Enter - do przodu o 5 s\n");
+    printf("  a + Enter - do tylu o 5 s\n");
+    printf("  p + Enter - pauza / wznowienie\n");
+    printf("  + / -     - glosniej / ciszej\n");
+    printf("  q + Enter - koniec\n");
+
+    char linia[100];
+    while (fgets(linia, sizeof(linia), stdin) != NULL) {
+        char *komenda = NULL;               // komenda dla mplayera
+        int koniec = 0;
+
+        
+        if (linia[0] == 'd') {
+            komenda = "seek 5\n";
+        } else if (linia[0] == 'a') {
+            komenda = "seek -5\n";
+        } else if (linia[0] == 'p') {
+            komenda = "pause\n";
+        } else if (linia[0] == '+') {
+            komenda = "volume 1\n";
+        } else if (linia[0] == '-') {
+            komenda = "volume -1\n";
+        } else if (linia[0] == 'q') {
+            komenda = "quit\n";
+            koniec = 1;
+        } else {
+            printf("Nieznana komenda: %c\n", linia[0]);
+            continue;
+        }
+
+       
+        if (write(fd, komenda, strlen(komenda)) == -1) {
+            perror("write");
+            break;
+        }
+
+        if (koniec) {
+            break;
+        }
+    }
+
+  
+    close(fd);
+    wait(NULL);                             // czekamy, az mplayer sie zakonczy
+    unlink(SCIEZKA);                        // usuwamy plik FIFO
+
+    return 0;
+}
