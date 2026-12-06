@@ -1,0 +1,124 @@
+init.c — создаёт shared memory и семафор, печатает их ID
+#include <stdio.h>
+#include <stdlib.h>
+#include <sys/ipc.h>
+#include <sys/shm.h>
+#include <sys/sem.h>
+
+union semun {
+    int val;
+    struct semid_ds *buf;
+    unsigned short *array;
+};
+
+int main(void) {
+    int shmid = shmget(IPC_PRIVATE, sizeof(long), IPC_CREAT | 0600);
+    if (shmid < 0) { perror("shmget"); exit(1); }
+
+    int semid = semget(IPC_PRIVATE, 1, IPC_CREAT | 0600);
+    if (semid < 0) { perror("semget"); exit(1); }
+
+    union semun arg;
+    arg.val = 1;                       // семафор свободен (бинарный, старт = 1)
+    if (semctl(semid, 0, SETVAL, arg) < 0) { perror("semctl"); exit(1); }
+
+    long *konto = (long *) shmat(shmid, NULL, 0);
+    if (konto == (void *) -1) { perror("shmat"); exit(1); }
+    *konto = 0;                        // начальный баланс
+    shmdt(konto);
+
+    printf("%d %d\n", shmid, semid);   // ID передаём дальше через параметры
+    return 0;
+}
+
+konto.c — рабочий процесс (вклад/снятие)
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+#include <sys/ipc.h>
+#include <sys/shm.h>
+#include <sys/sem.h>
+
+static void sem_lock(int semid) {
+    struct sembuf op = {0, -1, 0};
+    if (semop(semid, &op, 1) < 0) { perror("semop lock"); exit(1); }
+}
+
+static void sem_unlock(int semid) {
+    struct sembuf op = {0, 1, 0};
+    if (semop(semid, &op, 1) < 0) { perror("semop unlock"); exit(1); }
+}
+
+int main(int argc, char *argv[]) {
+    if (argc < 4) {
+        fprintf(stderr, "Użycie: %s <shmid> <liczba_operacji> <kwota> [semid]\n", argv[0]);
+        exit(1);
+    }
+
+    int shmid  = atoi(argv[1]);
+    int count  = atoi(argv[2]);
+    long kwota = atol(argv[3]);
+    int semid  = (argc >= 5) ? atoi(argv[4]) : -1;   // нет semid => без синхронизации
+
+    long *konto = (long *) shmat(shmid, NULL, 0);
+    if (konto == (void *) -1) { perror("shmat"); exit(1); }
+
+    for (int i = 0; i < count; i++) {
+        if (semid >= 0) {
+            printf("[%d] próbuję wejść do sekcji krytycznej\n", getpid());
+            sem_lock(semid);
+            printf("[%d] wszedłem do sekcji krytycznej\n", getpid());
+        }
+
+        long saldo = *konto;
+        usleep(1000);        // искусственная задержка — чтобы гонка стала заметна на этапе 1
+        saldo += kwota;
+        *konto = saldo;
+
+        printf("[%d] operacja %d: %+ld -> saldo = %ld\n", getpid(), i, kwota, *konto);
+
+        if (semid >= 0) {
+            sem_unlock(semid);
+            printf("[%d] opuściłem sekcję krytyczną\n", getpid());
+        }
+    }
+
+    shmdt(konto);
+    return 0;
+}
+
+print.c — посмотреть итоговый баланс
+#include <stdio.h>
+#include <stdlib.h>
+#include <sys/shm.h>
+
+int main(int argc, char *argv[]) {
+    int shmid = atoi(argv[1]);
+    long *konto = (long *) shmat(shmid, NULL, 0);
+    printf("Saldo końcowe: %ld\n", *konto);
+    shmdt(konto);
+    return 0;
+}
+
+run.sh — скрипт запуска (создание → процессы → вывод → очистка)
+#!/bin/bash
+gcc -o init init.c
+gcc -o konto konto.c
+gcc -o print print.c
+
+read shmid semid < <(./init)
+echo "shmid=$shmid semid=$semid"
+
+# --- Этап 1: БЕЗ синхронизации (раскомментируй, чтобы увидеть ошибку) ---
+# for i in $(seq 1 5); do ./konto $shmid 10 100  & done
+# for i in $(seq 1 5); do ./konto $shmid 10 -100 & done
+
+# --- Этап 2: С семафором ---
+for i in $(seq 1 5); do ./konto $shmid 10 100  $semid & done
+for i in $(seq 1 5); do ./konto $shmid 10 -100 $semid & done
+
+wait
+./print $shmid
+
+ipcrm -m $shmid
+ipcrm -s $semid
