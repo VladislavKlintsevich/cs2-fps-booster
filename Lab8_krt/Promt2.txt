@@ -1,0 +1,57 @@
+Да, все эти команды выполняются в Kali Linux (или в любой среде Linux с установленными openssl и gpg). В Windows синтаксис time и работа с provider legacy могут отличаться.
+
+Ниже приведены команды для пунктов 2 и 3. Перед выполнением замени ЗАМЕНИТЬ_НА_КЛЮЧ и ЗАМЕНИТЬ_НА_IV на твои шестнадцатеричные значения, сгенерированные ранее.
+
+📌 Пункт 2: Сравнение скорости (time и openssl speed)
+
+Замер времени шифрования 1GB файла через time:
+
+```bash
+# AES-128-CBC
+time openssl enc -aes-128-cbc -e -in test1g.txt -out /dev/null -K ЗАМЕНИТЬ_НА_КЛЮЧ -iv ЗАМЕНИТЬ_НА_IV
+
+# AES-128-ECB (без IV)
+time openssl enc -aes-128-ecb -e -in test1g.txt -out /dev/null -K ЗАМЕНИТЬ_НА_КЛЮЧ
+
+# DES-CBC (требуется legacy provider)
+time openssl enc -des-cbc -e -in test1g.txt -out /dev/null -K ЗАМЕНИТЬ_НА_КЛЮЧ -iv ЗАМЕНИТЬ_НА_IV -provider legacy -provider default
+
+# 3DES-CBC
+time openssl enc -des-ede3-cbc -e -in test1g.txt -out /dev/null -K ЗАМЕНИТЬ_НА_КЛЮЧ -iv ЗАМЕНИТЬ_НА_IV -provider legacy -provider default
+
+# RC2-CBC
+time openssl enc -rc2-cbc -e -in test1g.txt -out /dev/null -K ЗАМЕНИТЬ_НА_КЛЮЧ -iv ЗАМЕНИТЬ_НА_IV -provider legacy -provider default
+
+# RC4 (потоковый, IV не нужен)
+time openssl enc -rc4 -e -in test1g.txt -out /dev/null -K ЗАМЕНИТЬ_НА_КЛЮЧ -provider legacy -provider default
+```
+
+Замер скорости через openssl speed:
+
+```bash
+# AES
+openssl speed -elapsed -evp aes-128-cbc
+openssl speed -elapsed -evp aes-128-ecb
+
+# DES / 3DES (если не работают — добавь -provider legacy -provider default)
+openssl speed -elapsed -evp des-cbc
+openssl speed -elapsed -evp des-ede3-cbc
+
+# RC2 / RC4
+openssl speed -elapsed -evp rc2-cbc
+openssl speed -elapsed -evp rc4
+```
+
+📌 Пункт 3: Шифрование через GPG
+
+```bash
+# Симметричное шифрование (gpg спросит пароль)
+gpg -c --cipher-algo AES256 test1g.txt
+
+# Результат: test1g.txt.gpg
+
+# Проверка расшифровки (вывод в /dev/null)
+gpg -d test1g.txt.gpg > /dev/null
+```
+
+Примечание: для DES/3DES в GPG может потребоваться флаг --cipher-algo DES или --cipher-algo 3DES, но gpg может предупредить об устаревшем алгоритме — это нормально для лабораторной.
