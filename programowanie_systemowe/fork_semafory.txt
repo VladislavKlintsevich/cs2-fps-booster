@@ -1,0 +1,102 @@
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+#include <sys/ipc.h>
+#include <sys/shm.h>
+#include <sys/sem.h>
+#include <sys/wait.h>
+
+// ЭТАП 2 (с семафором):  Z_SEMAFOREM = 1
+// ЭТАП 1 (без семафора): Z_SEMAFOREM = 0
+// Можно менять здесь, либо при компиляции: gcc -DZ_SEMAFOREM=0 ...
+#ifndef Z_SEMAFOREM
+#define Z_SEMAFOREM 1
+#endif
+
+#define PROCESY 10      // всего процессов (5 вкладывают, 5 снимают)
+#define OPERACJE 10     // сколько операций делает каждый процесс
+#define KWOTA 100       // сумма одной операции
+
+union semun {           // в Linux эту union нужно объявить самому
+    int val;
+    struct semid_ds *buf;
+    unsigned short *array;
+};
+
+int main(void) {
+    // ===== 1. Разделяемая память: один long = баланс счёта =====
+    int shmid = shmget(IPC_PRIVATE, sizeof(long), IPC_CREAT | 0600);
+    if (shmid < 0) { perror("shmget"); exit(1); }
+
+    long *konto = (long *) shmat(shmid, NULL, 0);
+    if (konto == (void *) -1) { perror("shmat"); exit(1); }
+    *konto = 0;                                 // начальный баланс
+
+    // ===== 2. Семафор (бинарный, старт = 1, то есть "свободно") =====
+    int semid = -1;
+    if (Z_SEMAFOREM) {
+        semid = semget(IPC_PRIVATE, 1, IPC_CREAT | 0600);
+        if (semid < 0) { perror("semget"); exit(1); }
+
+        union semun arg;
+        arg.val = 1;
+        if (semctl(semid, 0, SETVAL, arg) < 0) { perror("semctl"); exit(1); }
+    }
+
+    printf("Start: Z_SEMAFOREM = %d, saldo poczatkowe = %ld\n", Z_SEMAFOREM, *konto);
+    fflush(stdout);                             // чтобы буфер не скопировался в потомков
+
+    // ===== 3. Создаём процессы =====
+    for (int p = 0; p < PROCESY; p++) {
+        pid_t pid = fork();
+        if (pid < 0) { perror("fork"); exit(1); }
+
+        if (pid == 0) {
+            // ----- ПОТОМОК: первые 5 вкладывают (+), остальные снимают (-) -----
+            long kwota = (p < PROCESY / 2) ? KWOTA : -KWOTA;
+
+            for (int i = 0; i < OPERACJE; i++) {
+
+                if (Z_SEMAFOREM) {
+                    printf("[%d] probuje wejsc do sekcji krytycznej\n", getpid());
+                    struct sembuf lock = {0, -1, 0};            // P: уменьшить семафор (ждать, если 0)
+                    if (semop(semid, &lock, 1) < 0) { perror("semop lock"); exit(1); }
+                    printf("[%d] wszedlem do sekcji krytycznej\n", getpid());
+                }
+
+                // ---- секция критическая: прочитать -> подождать -> записать ----
+                long saldo = *konto;
+                usleep(1000);                   // искусственная задержка, чтобы гонка была заметна
+                saldo += kwota;
+                *konto = saldo;
+                printf("[%d] operacja %d: %+ld -> saldo = %ld\n", getpid(), i, kwota, *konto);
+                // -----------------------------------------------------------------
+
+                if (Z_SEMAFOREM) {
+                    struct sembuf unlock = {0, 1, 0};           // V: увеличить семафор (освободить)
+                    if (semop(semid, &unlock, 1) < 0) { perror("semop unlock"); exit(1); }
+                    printf("[%d] opuscilem sekcje krytyczna\n", getpid());
+                }
+            }
+
+            shmdt(konto);
+            exit(0);                            // потомок заканчивает работу
+        }
+    }
+
+    // ===== 4. РОДИТЕЛЬ: ждёт всех потомков и показывает результат =====
+    for (int p = 0; p < PROCESY; p++) {
+        wait(NULL);
+    }
+
+    printf("Saldo koncowe: %ld (powinno byc 0)\n", *konto);
+
+    // ===== 5. Убираем за собой =====
+    shmdt(konto);
+    shmctl(shmid, IPC_RMID, NULL);              // удалить разделяемую память
+    if (Z_SEMAFOREM) {
+        semctl(semid, 0, IPC_RMID);             // удалить семафор
+    }
+
+    return 0;
+}
