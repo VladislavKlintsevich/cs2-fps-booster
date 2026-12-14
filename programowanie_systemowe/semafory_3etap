@@ -1,0 +1,115 @@
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+#include <sys/ipc.h>
+#include <sys/shm.h>
+#include <sys/sem.h>
+#include <sys/wait.h>
+
+// 1 = с семафорами, 0 = без семафоров (чтобы увидеть гонку)
+// Можно менять здесь, либо при компиляции: gcc -DZ_SEMAFOREM=0 ...
+#ifndef Z_SEMAFOREM
+#define Z_SEMAFOREM 1
+#endif
+
+#define PROCESY 10          // всего процессов (5 переводят A->B, 5 переводят B->A)
+#define OPERACJE 10         // сколько переводов делает каждый процесс
+#define KWOTA 100           // сумма одного перевода
+#define START 1000          // начальный баланс каждого счёта
+
+struct konta_t {            // оба счёта лежат в одной разделяемой памяти
+    long a;
+    long b;
+};
+
+union semun {               // в Linux эту union нужно объявить самому
+    int val;
+    struct semid_ds *buf;
+    unsigned short *array;
+};
+
+int main(void) {
+    // ===== 1. Разделяемая память: два счёта =====
+    int shmid = shmget(IPC_PRIVATE, sizeof(struct konta_t), IPC_CREAT | 0600);
+    if (shmid < 0) { perror("shmget"); exit(1); }
+
+    struct konta_t *konta = (struct konta_t *) shmat(shmid, NULL, 0);
+    if (konta == (void *) -1) { perror("shmat"); exit(1); }
+    konta->a = START;
+    konta->b = START;
+
+    // ===== 2. Группа из 2 семафоров: [0] - счёт A, [1] - счёт B (оба = 1, "свободно") =====
+    int semid = -1;
+    if (Z_SEMAFOREM) {
+        semid = semget(IPC_PRIVATE, 2, IPC_CREAT | 0600);
+        if (semid < 0) { perror("semget"); exit(1); }
+
+        union semun arg;
+        arg.val = 1;
+        for (int s = 0; s < 2; s++) {
+            if (semctl(semid, s, SETVAL, arg) < 0) { perror("semctl"); exit(1); }
+        }
+    }
+
+    printf("Start: Z_SEMAFOREM = %d, A = %ld, B = %ld, suma = %ld\n",
+           Z_SEMAFOREM, konta->a, konta->b, konta->a + konta->b);
+    fflush(stdout);                             // чтобы буфер не скопировался в потомков
+
+    // ===== 3. Создаём процессы =====
+    for (int p = 0; p < PROCESY; p++) {
+        pid_t pid = fork();
+        if (pid < 0) { perror("fork"); exit(1); }
+
+        if (pid == 0) {
+            // ----- ПОТОМОК: первые 5 переводят A -> B, остальные B -> A -----
+            long kwota = (p < PROCESY / 2) ? KWOTA : -KWOTA;    // минус = в обратную сторону
+
+            for (int i = 0; i < OPERACJE; i++) {
+
+                if (Z_SEMAFOREM) {
+                    // Захватываем ОБА семафора ОДНОЙ операцией semop (атомарно):
+                    // либо получаем оба сразу, либо ждём и не держим ни одного.
+                    // Так два процесса не могут "взять по одному и ждать друг друга" (взаимоблокировка).
+                    struct sembuf lock[2] = { {0, -1, 0}, {1, -1, 0} };
+                    if (semop(semid, lock, 2) < 0) { perror("semop lock"); exit(1); }
+                }
+
+                // ---- секция критическая: перевод между счетами ----
+                long a = konta->a;
+                long b = konta->b;
+                usleep(1000);                   // искусственная задержка, чтобы гонка была заметна
+                konta->a = a - kwota;
+                konta->b = b + kwota;
+                printf("[%d] przelew %ld (%s): A = %ld, B = %ld, suma = %ld\n",
+                       getpid(), kwota > 0 ? kwota : -kwota, kwota > 0 ? "A->B" : "B->A",
+                       konta->a, konta->b, konta->a + konta->b);
+                // ---------------------------------------------------
+
+                if (Z_SEMAFOREM) {
+                    struct sembuf unlock[2] = { {0, 1, 0}, {1, 1, 0} };
+                    if (semop(semid, unlock, 2) < 0) { perror("semop unlock"); exit(1); }
+                }
+            }
+
+            shmdt(konta);
+            exit(0);                            // потомок заканчивает работу
+        }
+    }
+
+    // ===== 4. РОДИТЕЛЬ: ждёт всех потомков и показывает результат =====
+    for (int p = 0; p < PROCESY; p++) {
+        wait(NULL);
+    }
+
+    printf("Koniec: A = %ld, B = %ld, suma = %ld (powinno byc: A = %d, B = %d, suma = %d)\n",
+           konta->a, konta->b, konta->a + konta->b, START, START, 2 * START);
+
+    // ===== 5. Убираем за собой =====
+    shmdt(konta);
+    shmctl(shmid, IPC_RMID, NULL);              // удалить разделяемую память
+    if (Z_SEMAFOREM) {
+        semctl(semid, 0, IPC_RMID);             // удалить группу семафоров
+    }
+
+    return 0;
+}
