@@ -1,0 +1,132 @@
+Ниже приведены готовые команды для выполнения лабораторной №9 в Kali Linux. Обратите внимание: в задании есть опечатка (в п.1 написано 10 MB, в вопросе 1 MB — ниже дана генерация 1 MB, для 10 MB просто измените count=1 на count=10).
+
+📌 Часть 1: Генерация файлов
+1) Файл около 1 МБ (или 10 МБ):
+
+bash
+dd if=/dev/urandom of=test1m.txt bs=1M count=1
+# Для 10 МБ: bs=1M count=10
+(Если нужен именно текст, а не бинарные данные, используйте: yes "Jestem na polu. " | head -c 1M > test1m.txt)
+
+2) Файлы с циклической последовательностью (блоки):
+Длина блока DES = 64 бита = 8 байт (8 символов ASCII).
+Длина блока AES = 128 бит = 16 байт (16 символов ASCII).
+Длина блока RSA (128 бит) = 16 байт.
+
+bash
+# Для DES (8 символов, повторенных 10 раз = 80 байт)
+for i in {1..10}; do echo -n "12345678"; done > block_des.txt
+
+# Для AES (16 символов, повторенных 10 раз = 160 байт)
+for i in {1..10}; do echo -n "1234567890abcdef"; done > block_aes.txt
+
+# Для RSA (16 символов = 128 бит, берем тот же файл, что и для AES)
+cp block_aes.txt block_rsa.txt
+🔐 Часть 2: Шифрование 10MB файла (AES-128 и DES в ECB/CBC)
+Сначала сгенерируйте правильные ключи и IV (вектор инициализации).
+Для AES-128: ключ 32 hex-символа (16 байт), IV 32 hex-символа.
+Для DES: ключ 16 hex-символов (8 байт), IV 16 hex-символов.
+
+bash
+# Ключи и IV для AES-128
+AES_KEY=$(openssl rand -hex 16)
+AES_IV=$(openssl rand -hex 16)
+
+# Ключи и IV для DES
+DES_KEY=$(openssl rand -hex 8)
+DES_IV=$(openssl rand -hex 8)
+
+# 1. AES-128-ECB (ключ: 32 hex-символа)
+openssl enc -aes-128-ecb -e -in test1m.txt -out aes_ecb.enc -K $AES_KEY -nosalt
+
+# 2. AES-128-CBC (ключ: 32 hex-символа, IV: 32 hex-символа)
+openssl enc -aes-128-cbc -e -in test1m.txt -out aes_cbc.enc -K $AES_KEY -iv $AES_IV -nosalt
+
+# 3. DES-ECB (ключ: 16 hex-символов)
+openssl enc -des-ecb -e -in test1m.txt -out des_ecb.enc -K $DES_KEY -nosalt -provider legacy -provider default
+
+# 4. DES-CBC (ключ: 16 hex-символов, IV: 16 hex-символов)
+openssl enc -des-cbc -e -in test1m.txt -out des_cbc.enc -K $DES_KEY -iv $DES_IV -nosalt -provider legacy -provider default
+(Если у вас OpenSSL 1.1.1, как на предыдущих скринах, флаги -provider legacy -provider default нужно убрать!)
+
+📌 Часть 3: Шифрование циклических файлов + RSA
+AES и DES (используют соответствующие блоки из части 1):
+
+bash
+# AES на block_aes.txt
+openssl enc -aes-128-ecb -e -in block_aes.txt -out block_aes_ecb.enc -K $AES_KEY -nosalt
+openssl enc -aes-128-cbc -e -in block_aes.txt -out block_aes_cbc.enc -K $AES_KEY -iv $AES_IV -nosalt
+
+# DES на block_des.txt
+openssl enc -des-ecb -e -in block_des.txt -out block_des_ecb.enc -K $DES_KEY -nosalt -provider legacy -provider default
+openssl enc -des-cbc -e -in block_des.txt -out block_des_cbc.enc -K $DES_KEY -iv $DES_IV -nosalt -provider legacy -provider default
+RSA (ключ 128 бит):
+
+Сгенерировать пару ключей (128 бит):
+
+bash
+openssl genrsa -out rsa_private.pem 128
+openssl rsa -in rsa_private.pem -pubout -out rsa_public.pem
+Зашифровать файл block_aes.txt публичным ключом:
+
+bash
+openssl rsautl -encrypt -inkey rsa_public.pem -pubin -in block_aes.txt -out rsa_encrypted.bin
+(Примечание: RSA может шифровать только данные размером меньше ключа. 128 бит = 16 байт, поэтому block_aes.txt должен быть не больше ~16 байт. В вашем случае блок из 16 символов — это 16 байт, но с учетом паддинга может не влезть. Если выдаст ошибку "data too large", уменьшите длину файла до 10 символов).
+
+🔓 Часть 4: Дешифрование
+bash
+# AES-128-ECB
+openssl enc -d -aes-128-ecb -in aes_ecb.enc -out aes_ecb_dec.txt -K $AES_KEY -nosalt
+
+# AES-128-CBC
+openssl enc -d -aes-128-cbc -in aes_cbc.enc -out aes_cbc_dec.txt -K $AES_KEY -iv $AES_IV -nosalt
+
+# DES-ECB
+openssl enc -d -des-ecb -in des_ecb.enc -out des_ecb_dec.txt -K $DES_KEY -nosalt -provider legacy -provider default
+
+# DES-CBC
+openssl enc -d -des-cbc -in des_cbc.enc -out des_cbc_dec.txt -K $DES_KEY -iv $DES_IV -nosalt -provider legacy -provider default
+
+# RSA
+openssl rsautl -decrypt -inkey rsa_private.pem -in rsa_encrypted.bin -out rsa_decrypted.txt
+📊 Часть 5: Как сделать анализ и ответить на вопросы
+1) Статистический анализ (п.2):
+Нужно построить графики распределения вероятностей символов для исходного файла и для зашифрованных. В Linux это удобно сделать через Python (или открыть файлы в Windows и построить в Excel).
+Пример на Python:
+
+python
+import collections
+def freq(filename):
+    data = open(filename, 'rb').read()
+    return collections.Counter(data)
+Суть ответа: ECB не скрывает статистику (одинаковые блоки дают одинаковые шифроблоки, паттерны видны), CBC скрывает (цепочка делает каждый блок уникальным).
+
+2) Периодичность (п.3):
+
+ECB — сохраняет периодичность: одинаковые блоки открытого текста превращаются в одинаковые блоки шифротекста. Если файл состоит из повторяющегося блока, это будет видно.
+
+CBC — уничтожает периодичность: каждый блок зависит от предыдущего, поэтому повторяющиеся блоки дают разные шифроблоки.
+
+3) Эксперимент с искажением (таблица на стр. 3):
+Нужно:
+
+В каждом зашифрованном файле изменить один байт (первый, средний, последний). Это можно сделать в hex-редакторе (hexedit или ghex в Kali) или через dd.
+
+Расшифровать измененный файл.
+
+Посмотреть, читается ли результат.
+
+Ожидаемые результаты для таблицы:
+
+ECB: портится только один блок (8 байт для DES, 16 для AES). Остальной текст читается.
+
+CBC: при искажении первого блока портится весь файл (лавинный эффект) или первые два блока; при искажении среднего/последнего — портится соответствующий блок и следующий за ним, остальное читается (зависит от того, меняете ли вы байт шифротекста или открытого текста).
+
+RSA: искажение любого байта приведет к полной невозможности расшифровки (или мусору), т.к. RSA — блочный шифр с паддингом.
+
+Команда для искажения байта (пример через dd):
+
+bash
+# Изменить первый байт файла (заменить на 0x00)
+printf '\x00' | dd of=aes_ecb.enc bs=1 seek=0 count=1 conv=notrunc
+Для среднего и последнего — вычислите смещение (seek=...) через ls -l (размер файла).
